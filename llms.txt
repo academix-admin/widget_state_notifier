@@ -1,0 +1,69 @@
+# widget_state_notifier
+
+> Flutter state management for MVVM. A WidgetStateNotifier<T> holds a value (T?) and a
+> WidgetStateControl, and broadcasts on every send. Widgets rebuild through WidgetStateConsumer.
+> View models mix in WidgetStateViewModel. Pure Dart + Flutter, no codegen. Version 5.5.0.
+
+import 'package:widget_state_notifier/widget_state_notifier.dart';
+
+## API (exact names; do not invent others)
+
+WidgetStateNotifier<T>({T? currentValue, WidgetStateControl currentStateControl = WidgetStateControl.initial})
+  T? currentValue; WidgetStateControl currentStateControl; Stream<T?> stream; bool canSendState
+  Object? error; StackTrace? stackTrace            // set by sendError, cleared by the next non-error control
+  void sendNewState(T? state)                      // set + broadcast
+  void sendChangedState(T? state)                  // only if != currentValue
+  void sendStateWithControl(WidgetStateControl c, {T? state})
+  void sendUpdatedControl(WidgetStateControl c)    // keeps value
+  void sendForUpdate()                             // rebroadcast
+  void sendError(Object error, [StackTrace? st])   // control = error, keeps value
+  bool addController(Listenable l, Function(WidgetStateNotifier<T>) listener)  // one at a time
+  bool removeController({Function()? disposeMethod})
+  void free({WidgetStateControl widgetStateControl = WidgetStateControl.initial, bool includeListeners = true})
+  void dispose()                                   // later sends are dropped, never throw
+  WidgetStateNotifier<T> restrictedWidgetStateNotifier()  // read-only view (extension)
+
+WidgetStateControl: initial, loading, data, error, start, end, stop, pause, resume, lag, over, custom,
+  WidgetStateControl.customState('name'); compare with ==; .value is the name.
+  It is a class with constants, not an enum: no exhaustive switch.
+
+WidgetStateConsumer<T>({required widgetStateNotifier, widgetStateBuilder: (context, T? data) => Widget,
+  widgetControlStateBuilder: (context, T? data, WidgetStateControl control) => Widget})  // exactly one builder
+MultiWidgetStateConsumer({required List<WidgetStateNotifier> widgetStateListNotifiers,
+  required Widget Function(BuildContext) widgetStateListBuilder})
+
+mixin WidgetStateViewModel
+  WidgetStateNotifier<T> notifier<T>({T? initial, WidgetStateControl control = initial})  // owned
+  void disposeNotifiers()   // disposes all owned, idempotent
+  bool isDisposed
+
+WidgetStateRequest<R, D>: sendRequest(R key, {D? data}), addRequestListener(R key, Function(D?) fn)
+  (one per key), removeRequestListener(R key), dispose(), isDisposed
+WidgetStateDependency.instance: register<T>(s), get<T>({T Function()? create}), replace<T>(s),
+  createOrReplace<T>(s), unregister<T>(), isRegistered<T>(), clear()
+WidgetStateProvider<T>(notifier:, child:) + WidgetStateProvider.of<T>(context)
+WidgetDependencyProvider(dependency:, child:) + WidgetDependencyProvider.of(context); mixin WidgetDependencyMixin
+
+## The pattern to write
+
+class XViewModel with WidgetStateViewModel {
+  XViewModel(this._repo);                  // inject an interface so tests can fake it
+  final XRepository _repo;
+  late final WidgetStateNotifier<X> _x = notifier<X>();
+  late final WidgetStateNotifier<X> x = _x.restrictedWidgetStateNotifier();  // views read this
+  Future<XResult> load() async {
+    _x.sendUpdatedControl(WidgetStateControl.loading);
+    try { _x.sendStateWithControl(WidgetStateControl.data, state: await _repo.load()); return XResult.ok; }
+    catch (e, st) { _x.sendError(e, st); return XResult.failed; }
+  }
+  void dispose() => disposeNotifiers();
+}
+
+## Rules
+
+- A view model never takes a BuildContext, shows UI or navigates: it returns a result, and the view acts on it.
+- Keep the writable notifier private; expose restrictedWidgetStateNotifier().
+- Errors: sendError(e, st), then read notifier.error in the view.
+- Fetched data lives in notifiers, not in setState fields.
+- Widget tests: after a send, `await tester.pumpAndSettle()`; the stream delivers in a microtask.
+- View-model tests need no widgets: construct with a fake repository, call methods, read currentValue/currentStateControl/error.

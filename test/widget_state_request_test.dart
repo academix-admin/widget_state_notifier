@@ -40,6 +40,7 @@ void main() {
       listener(data) {
         completer.complete(data);
       }
+
       widgetStateRequest.addRequestListener('fetchData', listener);
 
       // Remove the listener

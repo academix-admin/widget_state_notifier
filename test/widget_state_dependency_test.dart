@@ -1,10 +1,10 @@
-
 import 'package:flutter_test/flutter_test.dart';
 import 'package:widget_state_notifier/widget_state_notifier.dart';
 
-class MockService{
-   void test(){}
+class MockService {
+  void test() {}
 }
+
 void main() {
   test('Dependency Injection - Register and Retrieve Service', () {
     // Arrange
@@ -27,13 +27,12 @@ void main() {
     // Act
     dependency.register<MockService>(mockService);
     dependency.clear();
-    try{
+    try {
       final retrievedService = dependency.get<MockService>();
       // Assert
       expect(retrievedService, isNull);
-    }catch(e){
+    } catch (e) {
       'nothing';
     }
-
   });
 }

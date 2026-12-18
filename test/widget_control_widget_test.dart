@@ -8,7 +8,6 @@ void main() {
     // Create a WidgetStateNotifier instance
     WidgetStateNotifier<int> notifier = WidgetStateNotifier<int>();
 
-
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(

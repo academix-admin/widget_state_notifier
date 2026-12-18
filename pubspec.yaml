@@ -1,7 +1,12 @@
 name: widget_state_notifier
-description: "It provides a flexible solution for managing the state, enabling seamless communication between different parts of the widget tree."
-version: 5.4.0
+description: "State for Flutter with MVVM: notifiers with a value and a control (loading, data, error), consumers that rebuild from them, and a view-model mixin that owns and disposes them."
+version: 5.5.0
 homepage: "https://github.com/Irekanmi2003/widget_state_notifier"
+repository: "https://github.com/academix-admin/widget_state_notifier"
+topics:
+  - state-management
+  - mvvm
+  - widget
 
 environment:
   sdk: '>=2.17.0 <4.0.0'

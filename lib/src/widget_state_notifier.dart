@@ -69,9 +69,20 @@ class WidgetStateNotifier<T> {
   T? currentValue;
   WidgetStateControl currentStateControl = WidgetStateControl.initial;
 
-  /// Private [StreamController] for broadcasting state changes.
-  final StreamController<T?> _streamController =
+  /// Private [StreamController] for broadcasting state changes. Created on first use, so a
+  /// read-only view (which forwards to its source) never allocates one.
+  late final StreamController<T?> _streamController =
       StreamController<T?>.broadcast();
+
+  Object? _error;
+  StackTrace? _stackTrace;
+
+  /// The error passed to the last [sendError], while [currentStateControl] is
+  /// [WidgetStateControl.error]. Cleared when the control moves to anything else.
+  Object? get error => _error;
+
+  /// The stack trace passed with [error], if any.
+  StackTrace? get stackTrace => _stackTrace;
 
   /// Constructor for initializing the [WidgetStateNotifier] with an optional initial value.
   ///
@@ -95,6 +106,29 @@ class WidgetStateNotifier<T> {
   /// Getter for accessing the state change stream.
   Stream<T?> get stream => _streamController.stream;
 
+  /// Every send goes through here. After [dispose] a send does nothing (in debug it prints a
+  /// warning): a reply that lands after its screen has gone must not crash the app.
+  void _emit(T? state) {
+    if (!_canSendState) {
+      assert(() {
+        debugPrint(
+            'widget_state_notifier: a WidgetStateNotifier<$T> was sent a state after '
+            'dispose(); the state was dropped.');
+        return true;
+      }());
+      return;
+    }
+    _streamController.add(state);
+  }
+
+  void _setControl(WidgetStateControl control) {
+    currentStateControl = control;
+    if (control != WidgetStateControl.error) {
+      _error = null;
+      _stackTrace = null;
+    }
+  }
+
   /// Sends a new state to the [WidgetStateNotifier] and notifies listeners.
   ///
   /// Parameters:
@@ -105,8 +139,9 @@ class WidgetStateNotifier<T> {
   /// counterStateNotifier.sendNewState(newValue);
   /// ```
   void sendNewState(T? state) {
+    if (!_canSendState) return _emit(state);
     currentValue = state;
-    _streamController.add(state);
+    _emit(state);
   }
 
   /// Sends a changed state to the [WidgetStateNotifier] and notifies listeners.
@@ -119,9 +154,10 @@ class WidgetStateNotifier<T> {
   /// counterStateNotifier.sendChangedState(newValue);
   /// ```
   void sendChangedState(T? state) {
+    if (!_canSendState) return _emit(state);
     if (state != currentValue) {
       currentValue = state;
-      _streamController.add(state);
+      _emit(state);
     }
   }
 
@@ -132,7 +168,7 @@ class WidgetStateNotifier<T> {
   /// counterStateNotifier.sendForUpdate(newValue);
   /// ```
   void sendForUpdate() {
-    _streamController.add(currentValue);
+    _emit(currentValue);
   }
 
   /// Method for sending a new state with control and notifying listeners.
@@ -142,11 +178,12 @@ class WidgetStateNotifier<T> {
   /// counterStateNotifier.sendStateWithControl(stateControl, state: newValue);
   /// ```
   void sendStateWithControl(WidgetStateControl widgetStateControl, {T? state}) {
+    if (!_canSendState) return _emit(state);
     if (currentValue != state) {
       currentValue = state;
     }
-    currentStateControl = widgetStateControl;
-    _streamController.add(state);
+    _setControl(widgetStateControl);
+    _emit(state);
   }
 
   /// Method for sending an updated control and notifying listeners.
@@ -156,8 +193,29 @@ class WidgetStateNotifier<T> {
   /// counterStateNotifier.sendUpdatedControl(stateControl);
   /// ```
   void sendUpdatedControl(WidgetStateControl widgetStateControl) {
-    currentStateControl = widgetStateControl;
-    _streamController.add(currentValue);
+    if (!_canSendState) return _emit(currentValue);
+    _setControl(widgetStateControl);
+    _emit(currentValue);
+  }
+
+  /// Moves to [WidgetStateControl.error], keeping [currentValue], and records [error] and
+  /// [stackTrace] so the view can say what failed. The next control that is not `error` clears them.
+  ///
+  /// Example:
+  /// ```dart
+  /// try {
+  ///   notifier.sendUpdatedControl(WidgetStateControl.loading);
+  ///   notifier.sendStateWithControl(WidgetStateControl.data, state: await repository.load());
+  /// } catch (e, st) {
+  ///   notifier.sendError(e, st);
+  /// }
+  /// ```
+  void sendError(Object error, [StackTrace? stackTrace]) {
+    if (!_canSendState) return _emit(currentValue);
+    _setControl(WidgetStateControl.error);
+    _error = error;
+    _stackTrace = stackTrace;
+    _emit(currentValue);
   }
 
   /// Private listener function for internal use.
@@ -182,6 +240,12 @@ class WidgetStateNotifier<T> {
       _notifierAdded = true;
       return true;
     }
+    assert(() {
+      debugPrint(
+          'widget_state_notifier: addController was called on a WidgetStateNotifier<$T> '
+          'that already has a controller; the new one was not added. Call removeController() first.');
+      return true;
+    }());
     return false;
   }
 
@@ -220,7 +284,7 @@ class WidgetStateNotifier<T> {
 
     // Reset the notifier and listener flags.
     currentValue = null;
-    currentStateControl = WidgetStateControl.initial;
+    _setControl(WidgetStateControl.initial);
     _notifier = null;
     _notifierAdded = false;
     _listener = null;
@@ -240,7 +304,7 @@ class WidgetStateNotifier<T> {
 
       // Reset the notifier and listener flags.
       currentValue = null;
-      currentStateControl = widgetStateControl;
+      _setControl(widgetStateControl);
       _notifier = null;
       _notifierAdded = false;
       _listener = null;
@@ -266,10 +330,13 @@ class RestrictedWidgetStateException implements Exception {
 extension RestrictedWidgetStateExtention<T> on WidgetStateNotifier<T> {
   /// An extension of [WidgetStateNotifier] for restricting modification of
   /// state and only exposing read-only state.
-  /// Blocked methods:
+  /// Blocked methods (each throws [RestrictedWidgetStateException]):
   /// 1. sendNewState()
   /// 2. sendForUpdate()
   /// 3. sendStateWithControl(WidgetStateControl widgetStateControl, {T? state})
+  /// 4. sendChangedState() (since 5.5.0)
+  /// 5. sendError() (since 5.5.0)
+  /// 6. free() (since 5.5.0)
   ///
   /// Unblocked exception methods:
   /// 1. sendUpdatedControl(WidgetStateControl widgetStateControl)
@@ -299,6 +366,32 @@ class _RestrictedWidgetStateNotifier<T> extends WidgetStateNotifier<T> {
           {T? state}) =>
       throw RestrictedWidgetStateException(
           "sendStateWithControl($widgetStateControl,${(state != null) ? "state: $state" : ""})");
+
+  /// Blocks sending a changed state.
+  @override
+  void sendChangedState(T? state) =>
+      throw RestrictedWidgetStateException("sendChangedState");
+
+  /// Blocks sending an error.
+  @override
+  void sendError(Object error, [StackTrace? stackTrace]) =>
+      throw RestrictedWidgetStateException("sendError");
+
+  /// Blocks freeing the source's state.
+  @override
+  void free(
+          {WidgetStateControl widgetStateControl = WidgetStateControl.initial,
+          bool includeListeners = true}) =>
+      throw RestrictedWidgetStateException("free");
+
+  @override
+  Object? get error => widgetStateNotifier.error;
+
+  @override
+  StackTrace? get stackTrace => widgetStateNotifier.stackTrace;
+
+  @override
+  bool get canSendState => widgetStateNotifier.canSendState;
 
   @override
   Function(WidgetStateNotifier<T> stateNotifier)? get _listener =>
@@ -536,16 +629,25 @@ class WidgetStateProvider<T> extends InheritedWidget {
 }
 
 /// A class for managing requests and responses, allowing the sending and listening of requests based on specific states.
+///
+/// One listener per state. A request for a state with no listener goes to the general stream.
+/// Call [dispose] when the owner goes away.
 class WidgetStateRequest<R, D> {
   final Map<R, StreamController<D?>> _requests = {};
+  final Map<R, StreamSubscription<D?>> _subscriptions = {};
   final StreamController<D?> _generalRequest = StreamController<D?>.broadcast();
+  bool _disposed = false;
 
-  /// Sends a request with an optional data payload.
+  /// Whether [dispose] has been called.
+  bool get isDisposed => _disposed;
+
+  /// Sends a request with an optional data payload. Does nothing after [dispose].
   ///
   /// Parameters:
   ///   - state: The state for which the request is being sent.
   ///   - data: Optional data payload to be sent with the request.
   void sendRequest(R state, {D? data}) {
+    if (_disposed) return;
     if (_requests.containsKey(state)) {
       _requests[state]?.add(data);
     } else {
@@ -553,26 +655,50 @@ class WidgetStateRequest<R, D> {
     }
   }
 
-  /// Adds a listener for a specific request state.
+  /// Adds a listener for a specific request state. A second listener for the same state is not
+  /// added (in debug it prints a warning); remove the first one before adding another.
   ///
   /// Parameters:
   ///   - state: The state for which the listener is being added.
   ///   - onRequested: The function to be called when the request is made.
   void addRequestListener(R state, Function(D? data) onRequested) {
+    if (_disposed) return;
     if (!_requests.containsKey(state)) {
-      _requests[state] = StreamController<D?>.broadcast();
-      _requests[state]?.stream.listen(onRequested);
+      final controller = StreamController<D?>.broadcast();
+      _requests[state] = controller;
+      _subscriptions[state] = controller.stream.listen(onRequested);
+    } else {
+      assert(() {
+        debugPrint(
+            'widget_state_notifier: a listener for request "$state" already exists; the '
+            'new one was not added. Call removeRequestListener("$state") first.');
+        return true;
+      }());
     }
   }
 
-  /// Removes a listener for a specific request state.
+  /// Removes the listener for a specific request state and closes its stream.
   ///
   /// Parameters:
   ///   - state: The state for which the listener is being removed.
   void removeRequestListener(R state) {
-    if (_requests.containsKey(state)) {
-      _requests.remove(state);
+    _subscriptions.remove(state)?.cancel();
+    _requests.remove(state)?.close();
+  }
+
+  /// Closes every request stream. Further requests and listeners are ignored.
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    for (final s in _subscriptions.values) {
+      s.cancel();
     }
+    for (final c in _requests.values) {
+      c.close();
+    }
+    _subscriptions.clear();
+    _requests.clear();
+    _generalRequest.close();
   }
 }
 
@@ -675,4 +801,49 @@ class WidgetDependencyProvider extends InheritedWidget {
 /// A mixin to easily access dependencies within a widget.
 mixin WidgetDependencyMixin<T extends StatefulWidget> on State<T> {
   WidgetStateDependency get dependency => WidgetDependencyProvider.of(context);
+}
+
+/// The base of a view model in MVVM (since 5.5.0): the view model owns its notifiers and ends them
+/// together, so no screen keeps a hand-written list of `dispose()` calls.
+///
+/// ```dart
+/// class CounterViewModel with WidgetStateViewModel {
+///   late final count = notifier<int>(initial: 0);
+///
+///   void increment() => count.sendNewState((count.currentValue ?? 0) + 1);
+///
+///   void dispose() => disposeNotifiers();
+/// }
+/// ```
+///
+/// Views read the notifiers through [WidgetStateConsumer] (or a read-only view from
+/// `restrictedWidgetStateNotifier()`), and call the view model's methods. The view model never
+/// takes a `BuildContext`: it returns results, and the view shows dialogs and navigates.
+mixin WidgetStateViewModel {
+  final List<WidgetStateNotifier<dynamic>> _ownedNotifiers = [];
+  bool _notifiersDisposed = false;
+
+  /// Whether [disposeNotifiers] has run.
+  bool get isDisposed => _notifiersDisposed;
+
+  /// Creates a notifier this view model owns, starting at [initial] with [control].
+  @protected
+  WidgetStateNotifier<T> notifier<T>(
+      {T? initial, WidgetStateControl control = WidgetStateControl.initial}) {
+    final created = WidgetStateNotifier<T>(
+        currentValue: initial, currentStateControl: control);
+    _ownedNotifiers.add(created);
+    return created;
+  }
+
+  /// Disposes every notifier made by [notifier]. Safe to call more than once.
+  @mustCallSuper
+  void disposeNotifiers() {
+    if (_notifiersDisposed) return;
+    _notifiersDisposed = true;
+    for (final n in _ownedNotifiers) {
+      n.dispose();
+    }
+    _ownedNotifiers.clear();
+  }
 }
